@@ -52,8 +52,8 @@
  <p class="muted" style="font-size:11px">Cada fila muestra el tramo calculado, el IPCP inicial y final, la operación de actualización, el factor de capitalización cuando corresponde y el saldo que pasa al siguiente tramo.</p>
  <div class="tablewrap"><table id="tablaAuditoriaActualizacion"><thead><tr><th>Período</th><th>Saldo inicial</th><th>IPCP inicial</th><th>IPCP final</th><th>Factor IPCP</th><th>Incremento IPC</th><th>TRR / factor</th><th>Interés capitalización</th><th>Saldo final</th><th>Tratamiento</th></tr></thead><tbody></tbody></table></div>
  <div class="note" id="notaMetodoActualizacion"></div>
- <h3 style="font-size:14px;margin:22px 0 8px">Comprobación de la construcción mensual del IPCP</h3>
- <p class="muted" style="font-size:11px;line-height:1.5">Ejemplo tomado de la serie mensual utilizada en este cálculo. El índice del mes se obtiene multiplicando el índice acumulado del mes anterior por el factor de variación mensual.</p>
+ <h3 style="font-size:14px;margin:22px 0 8px">Trazabilidad mensual completa del IPCP</h3>
+ <p class="muted" style="font-size:11px;line-height:1.5">Esta tabla permite reproducir el índice mes a mes desde agosto de 1954. Incluye el IPC publicado en la fuente, la variación mensual, el factor aplicado, el índice anterior, la operación y el resultado redondeado utilizado en el siguiente período.</p>
  <div class="tablewrap"><table id="tablaEjemploIPCP"><thead><tr><th>Mes calculado</th><th>IPCP mes anterior</th><th>Variación mensual</th><th>Factor del mes</th><th>Operación aplicada</th><th>IPCP resultante</th></tr></thead><tbody></tbody></table></div>
  <div class="hint" id="notaEjemploIPCP"></div>
 </div></section>
@@ -92,16 +92,16 @@ async function fetchCSV(url){
 function parseIPC(txt){
  let rows=csvRows(txt);
  if(rows.length<2)throw Error('La hoja IPC no contiene registros.');
- let h=rows[0].map(norm), id=h.indexOf('fecha'), iv=h.indexOf('varmes');
- if(id<0||iv<0)throw Error('La hoja debe contener las columnas Fecha y Var mes.');
+ let h=rows[0].map(norm), id=h.indexOf('fecha'), iv=h.indexOf('varmes'), ii=h.indexOf('ipc');
+ if(id<0||iv<0||ii<0)throw Error('La hoja debe contener las columnas Fecha, IPC y Var mes.');
  let a=[];
  rows.slice(1).forEach(r=>{
   const parts=String(r[id]||'').trim().split('/');
   if(parts.length!==3)return;
   const day=Number(parts[0]), month=Number(parts[1]), year=Number(parts[2]);
-  const vipc=num(r[iv]);
-  if(day!==1||!Number.isInteger(month)||!Number.isInteger(year)||year<1954||month<1||month>12||!Number.isFinite(vipc))return;
-  a.push([year,month,vipc]);
+  const vipc=num(r[iv]), ipcValue=num(r[ii]);
+  if(day!==1||!Number.isInteger(month)||!Number.isInteger(year)||year<1954||year>2050||month<1||month>12||!Number.isFinite(vipc)||!Number.isFinite(ipcValue))return;
+  a.push([year,month,vipc,ipcValue]);
  });
  if(!a.length)throw Error('No hay variaciones mensuales válidas en Fecha y Var mes.');
  a.sort((x,y)=>x[0]-y[0]||x[1]-y[1]);
@@ -145,13 +145,24 @@ async function updateCloud(){
  const key=year*12+month-1;
  if(key<1954*12+7)return 1;
  let value=1;
- const months=CLOUD.ipc;
- for(const [y,m,v] of months){
+ for(const [y,m,v] of CLOUD.ipc){
   const k=y*12+m-1;
   if(k>key)break;
-  if(k>=1954*12+7)value*=1+(v/100);
+  if(k>=1954*12+7)value=Number((value*(1+v/100)).toPrecision(7));
  }
- return Number(value.toPrecision(7));
+ return value;
+}
+function buildIPCPTrace(end){
+ const endKey=end.getUTCFullYear()*12+end.getUTCMonth();
+ const rows=CLOUD.ipc.filter(([y,m])=>y*12+m-1>=1954*12+7&&y*12+m-1<=endKey);
+ let balance=1,html='';
+ rows.forEach(([y,m,v,ipc])=>{
+  const factor=1+v/100, before=balance, after=Number((before*factor).toPrecision(7));
+  const label=String(m).padStart(2,'0')+'/'+y;
+  html+=`<tr><td>${label}</td><td>${fmt(ipc,5)}</td><td>${fmt(v,4)}%</td><td>${fmt(factor,9)}</td><td>${fmt(before,7)}</td><td style="text-align:left">${fmt(before,7)} × ${fmt(factor,9)}</td><td><b>${fmt(after,7)}</b></td></tr>`;
+  balance=after;
+ });
+ return {html,count:rows.length,value:balance};
 }
 function ipcpAt(dt){
  const y=dt.getUTCFullYear(),m=dt.getUTCMonth()+1,day=dt.getUTCDate();
@@ -182,8 +193,10 @@ function splitPeriods(start,end,red){let out=[],cur=new Date(start.getTime());wh
 function runUpdateStage(){let err=$('errorActualizacion');err.classList.remove('show');try{if(!window._lastCalc)throw Error('Primero debes calcular el bono básico.');if(!CLOUD.ipcReady)throw Error('La tabla IPC no está disponible.');let c=window._lastCalc,start=c.fc,red=c.fr,end=parseDate($('fechaFinalEtapa').value);if(end<=start)throw Error('La fecha final debe ser posterior a la fecha de corte.');if(end>latestIPCDate())throw Error('La fecha final supera el último período disponible en la tabla IPC. Selecciona una fecha igual o anterior a '+dateText(latestIPCDate())+'.');let trr=(start<=new Date(Date.UTC(1998,11,31)))?0.04:0.03;let periods=splitPeriods(start,end,red),balance=c.rows.bc,totIPC=0,totCap=0,body='';
 for(let i=0;i<periods.length;i++){let q=periods[i],ip0=ipcpAt(q.a),ip1=ipcpAt(q.b),factorIPC=ip1/ip0,base=balance,afterIPC=base*factorIPC,incIPC=afterIPC-base,capFactor=q.pre?Math.pow(1+trr,days(q.a,q.b)/365.25):1,interest=q.pre?afterIPC*(capFactor-1):0,final=afterIPC+interest;totIPC+=incIPC;totCap+=interest;balance=final;let label=dateText(q.a)+' a '+dateText(q.b);body+=`<tr><td>${label}</td><td>${money(base)}</td><td>${fmt(ip0,7)}</td><td>${fmt(ip1,7)}</td><td>${fmt(factorIPC,9)}</td><td>${money(incIPC)}</td><td>${q.pre?(fmt(trr*100,2)+'% · '+fmt(capFactor,9)):'—'}</td><td>${q.pre?money(interest):'—'}</td><td><b>${money(final)}</b></td><td>${q.pre?'Actualización + capitalización':'Solo actualización'}</td></tr>`;}
 let initial=c.rows.bc;$('totalesActualizacion').innerHTML=[['VALOR BÁSICO (BC)',money(initial)],['TOTAL ACTUALIZACIÓN IPCP',money(totIPC)],['TOTAL CAPITALIZACIÓN',money(totCap)],['VALOR FINAL A LA FECHA DE VALORACIÓN',money(balance)]].map(x=>`<div class="total"><small>${x[0]}</small><strong>${x[1]}</strong></div>`).join('');$('tablaAuditoriaActualizacion').querySelector('tbody').innerHTML=body;
-let example=CLOUD.ipc.filter(x=>x[0]*12+x[1]-1<=end.getUTCFullYear()*12+end.getUTCMonth()).slice(-1)[0];
-if(example){let [ey,em,vipc]=example,priorDate=new Date(Date.UTC(ey,em-1,0)),prior=ipcpMonthEnd(priorDate.getUTCFullYear(),priorDate.getUTCMonth()+1),factor=1+vipc/100,result=ipcpMonthEnd(ey,em),formula=fmt(prior,9)+' × (1 + ('+fmt(vipc,4)+' / 100))';$('tablaEjemploIPCP').querySelector('tbody').innerHTML=`<tr><td>${String(em).padStart(2,'0')}/${ey}</td><td>${fmt(prior,9)}</td><td>${fmt(vipc,4)}%</td><td>${fmt(factor,9)}</td><td style="text-align:left">${formula}</td><td><b>${fmt(result,7)}</b></td></tr>`;$('notaEjemploIPCP').textContent='El valor resultante se obtiene con el encadenamiento de las variaciones mensuales de la base. La cifra mostrada corresponde al índice acumulado hasta '+String(em).padStart(2,'0')+'/'+ey+'.';}
+const trace=buildIPCPTrace(end);
+$('tablaEjemploIPCP').querySelector('thead').innerHTML='<tr><th>Mes</th><th>IPC fuente</th><th>Variación mensual fuente</th><th>Factor aplicado</th><th>IPCP anterior</th><th>Operación exacta</th><th>IPCP resultante</th></tr>';
+$('tablaEjemploIPCP').querySelector('tbody').innerHTML=trace.html;
+$('notaEjemploIPCP').textContent='Trazabilidad completa: '+trace.count+' meses desde agosto de 1954 hasta '+dateText(end)+'. Cada resultado mensual se redondea a siete cifras significativas antes de utilizarse como base del mes siguiente. Los valores IPC y Variación mensual se toman de la tabla fuente cargada; el IPCP anterior y resultante se reproducen con la operación mostrada en cada fila.';
 $('notaMetodoActualizacion').innerHTML='Fundamento normativo: artículos 2.2.16.1.11 y 2.2.16.1.19 del Decreto 1833 de 2016. Desde la fecha de corte hasta la fecha de redención, la norma contempla actualización y capitalización; desde la fecha de redención hasta la fecha de pago, únicamente actualización. La actualización se determina con la relación entre IPCP final e inicial. La fecha de valoración no puede superar la cobertura de la tabla IPC cargada. <br><b>Desglose:</b> el total de actualización reúne los incrementos IPCP de los tramos calculados; el total de capitalización reúne los intereses calculados en los tramos anteriores a la redención. Cada tramo inicia con el saldo final del anterior. <br><b>Nota de alcance:</b> el cálculo aplicado en esta versión utiliza el factor de capitalización configurado en el liquidador; la aplicación conjunta con la tasa DTF pensional debe ser objeto de validación jurídica y actuarial antes de utilizar el resultado como liquidación definitiva para controversia.';
 $('resumenActualizacion').style.display='block';window._lastUpdate={initial,totIPC,totCap,final:balance,end,red,trr,body};}catch(e){err.textContent=e.message;err.classList.add('show');$('resumenActualizacion').style.display='none';}}
 $('calcularActualizacion').addEventListener('click',runUpdateStage);$('calcular').addEventListener('click',calc);$('limpiar').addEventListener('click',()=>{['nombre','documento','nacimiento','sexo','ingreso','fc','sb'].forEach(id=>$(id).value='');$('smlvAuto').value='';updateBaseSalarySuggestion();$('resultado').classList.remove('show');$('error').classList.remove('show');saveClient()});$('generarInforme').addEventListener('click',()=>{if(!window._lastCalc){alert('Primero calcula el bono.');return}window.print()});

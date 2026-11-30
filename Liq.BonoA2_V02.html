@@ -60,7 +60,24 @@ async function fetchCSV(url){
  if(!txt || txt.trim().startsWith('<'))throw Error('Google no devolvió el archivo CSV publicado.');
  return txt;
 }
-function parseIPC(txt){let rows=csvRows(txt);if(rows.length<2)throw Error('La hoja IPC no contiene registros.');let h=rows[0].map(norm);let iy=h.findIndex(x=>x==='ano'||x==='year'),im=h.findIndex(x=>x==='mes'||x==='month'),iv=h.findIndex(x=>x.includes('ipc'));if(iy<0||im<0||iv<0)throw Error('No se reconocieron las columnas Año, Mes e IPC de la hoja mensual.');let a=rows.slice(1).map(r=>[num(r[iy]),num(r[im]),num(r[iv])]).filter(r=>r.every(Number.isFinite)&&r[0]>1900&&r[1]>=1&&r[1]<=12&&r[2]>0);if(!a.length)throw Error('No hay datos válidos en la hoja IPC.');return a.sort((a,b)=>a[0]-b[0]||a[1]-b[1])}
+function parseIPC(txt){
+ let rows=csvRows(txt);
+ if(rows.length<2)throw Error('La hoja IPC no contiene registros.');
+ let h=rows[0].map(norm), id=h.indexOf('fecha'), iv=h.indexOf('varmes');
+ if(id<0||iv<0)throw Error('La hoja debe contener las columnas Fecha y Var mes.');
+ let a=[];
+ rows.slice(1).forEach(r=>{
+  const parts=String(r[id]||'').trim().split('/');
+  if(parts.length!==3)return;
+  const day=Number(parts[0]), month=Number(parts[1]), year=Number(parts[2]);
+  const vipc=num(r[iv]);
+  if(day!==1||!Number.isInteger(month)||!Number.isInteger(year)||year<1954||month<1||month>12||!Number.isFinite(vipc))return;
+  a.push([year,month,vipc]);
+ });
+ if(!a.length)throw Error('No hay variaciones mensuales válidas en Fecha y Var mes.');
+ a.sort((x,y)=>x[0]-y[0]||x[1]-y[1]);
+ return a;
+}
 function parseSM(txt){let rows=csvRows(txt);if(rows.length<2)throw Error('La hoja de salarios mínimos no contiene registros.');let h=rows[0].map(norm);let iy=h.findIndex(x=>x==='ano'||x==='year'),iv=h.findIndex(x=>x==='smin'||x==='salariominimo'||x==='smmlv');if(iy<0||iv<0)throw Error('No se reconocieron las columnas Año y SMin de la hoja de salarios mínimos.');let map={};rows.slice(1).forEach(r=>{let y=num(r[iy]),v=num(r[iv]);if(Number.isInteger(y)&&v>0){if(map[y]!==undefined&&map[y]!==v)map[y]=null;else if(map[y]===undefined)map[y]=v}});if(!Object.keys(map).length)throw Error('No hay salarios mínimos válidos en la hoja.');return map}
 async function updateCloud(){
  const status=$('cloudStatus');
@@ -82,7 +99,7 @@ async function updateCloud(){
  if(results[1].status==='fulfilled'){
   CLOUD.ipc=results[1].value;CLOUD.ipcReady=true;
   const ys=CLOUD.ipc.map(x=>x[0]);
-  messages.push('<b>IPC:</b> <span style="color:#087f75">CARGADO DESDE GOOGLE SHEETS</span> · '+CLOUD.ipc.length+' registros ('+Math.min(...ys)+'–'+Math.max(...ys)+').');
+  messages.push('<b>IPC:</b> <span style="color:#087f75">CARGADO DESDE GOOGLE SHEETS</span> · '+CLOUD.ipc.length+' variaciones mensuales ('+Math.min(...ys)+'–'+Math.max(...ys)+').');
  }else{
   CLOUD.ipc=[];CLOUD.ipcReady=false;
   messages.push('<b>IPC:</b> <span style="color:#a32626">NO SE PUDO CARGAR</span> · '+results[1].reason.message);
@@ -94,7 +111,29 @@ async function updateCloud(){
   '<br><b>Estado general:</b> '+(CLOUD.ready?'Las dos tablas están disponibles. Puedes realizar la liquidación.':'Falta cargar el IPC en línea. La liquidación completa todavía no está habilitada.');
  status.style.background=CLOUD.ready?'#e7f5ef':'#fff5e8';
  status.style.color='#245e59';
-}function ipcpAt(dt){let y=dt.getUTCFullYear(),m=dt.getUTCMonth()+1,day=dt.getUTCDate(),cur=CLOUD.ipc.find(x=>x[0]===y&&x[1]===m);if(!cur)throw Error('No hay IPCP cargado para '+m+'/'+y+'.');if(day===new Date(Date.UTC(y,m,0)).getUTCDate())return cur[2];let py=y,pm=m-1;if(pm===0){pm=12;py--}let prev=CLOUD.ipc.find(x=>x[0]===py&&x[1]===pm);if(!prev)throw Error('No hay IPCP del mes anterior para interpolar.');let last=new Date(Date.UTC(y,m,0)).getUTCDate();return (day*cur[2]+(last-day)*prev[2])/last}
+}function ipcpMonthEnd(year,month){
+ const key=year*12+month-1;
+ if(key<1954*12+7)return 1;
+ let value=1;
+ const months=CLOUD.ipc;
+ for(const [y,m,v] of months){
+  const k=y*12+m-1;
+  if(k>key)break;
+  if(k>=1954*12+7)value*=1+(v/100);
+ }
+ return Number(value.toPrecision(7));
+}
+function ipcpAt(dt){
+ const y=dt.getUTCFullYear(),m=dt.getUTCMonth()+1,day=dt.getUTCDate();
+ const lastDay=new Date(Date.UTC(y,m,0)).getUTCDate();
+ if(day===lastDay)return ipcpMonthEnd(y,m);
+ const prevDate=new Date(Date.UTC(y,m-1,0));
+ const nextDate=new Date(Date.UTC(y,m,lastDay));
+ const prev=ipcpMonthEnd(prevDate.getUTCFullYear(),prevDate.getUTCMonth()+1);
+ const next=ipcpMonthEnd(nextDate.getUTCFullYear(),nextDate.getUTCMonth()+1);
+ const fraction=(dt.getTime()-prevDate.getTime())/(nextDate.getTime()-prevDate.getTime());
+ return Number((prev+(next-prev)*fraction).toPrecision(7));
+}
 function ageAt(b,d){let age=d.getUTCFullYear()-b.getUTCFullYear();let bd=new Date(Date.UTC(d.getUTCFullYear(),b.getUTCMonth(),b.getUTCDate()));if(d<bd)age--;let last=new Date(Date.UTC(b.getUTCFullYear()+age,b.getUTCMonth(),b.getUTCDate()));let next=new Date(Date.UTC(b.getUTCFullYear()+age+1,b.getUTCMonth(),b.getUTCDate()));return {age,decimal:age+days(last,d)/days(last,next)}}
 function interpTable(tab,age){let lo=Math.floor(age),hi=lo+1;if(age>=80)return tab['80'];if(!tab[String(lo)]||!tab[String(hi)])throw Error('La edad está fuera del rango de la tabla actuarial.');let a=tab[String(lo)],b=tab[String(hi)];return a+(b-a)*(age-lo)}
 function minmax(v,min,max){return Math.min(Math.max(v,min),max)}

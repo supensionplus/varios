@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Prueba de conexión – Salarios mínimos</title>
+<style>
+body{font-family:Arial,sans-serif;background:#f3f6f8;color:#183247;margin:0;padding:24px}
+main{max-width:850px;margin:auto;background:white;padding:26px;border-radius:14px;box-shadow:0 4px 20px #18324712}
+h1{margin-top:0;font-size:24px}.status{padding:14px;border-radius:9px;background:#eef3f6;line-height:1.5;margin:18px 0}
+.ok{background:#e7f5ef;color:#176044}.bad{background:#fff0ee;color:#992d25}
+table{border-collapse:collapse;width:100%;margin-top:14px}th,td{padding:9px;border-bottom:1px solid #e2e8ee;text-align:left}th{background:#f5f8fa}
+small{color:#637487}.actions{margin-top:16px}button{padding:10px 15px;border:0;border-radius:8px;background:#087f75;color:white;font-weight:bold}
+</style></head>
+<body><main>
+<h1>Prueba de conexión: salarios mínimos</h1>
+<p>Esta página intenta leer directamente el historial publicado en Google Sheets. No modifica el liquidador.</p>
+<div id="status" class="status">Comprobando acceso a Google Sheets…</div>
+<div id="details"></div>
+<div class="actions"><button onclick="run()">VOLVER A PROBAR</button></div>
+<p><small>Fuente: hoja pública Bdd_Sal_Min · CSV</small></p>
+</main>
+<script>
+const URL='https://docs.google.com/spreadsheets/d/e/2PACX-1vTdNthPefIWQeMwHGvb9u28aPwn6tCOgTXpirgCAZVDzm4_LK51uTNsA70BhZg37581zj9k2SaC-UKa/pub?gid=2030624376&single=true&output=csv';
+function parseCSV(text){
+ const rows=[];let row=[],v='',q=false;
+ for(let i=0;i<text.length;i++){
+  const c=text[i];
+  if(c==='"'){if(q&&text[i+1]==='"'){v+='"';i++;}else q=!q;}
+  else if(c===','&&!q){row.push(v.trim());v='';}
+  else if((c==='\n'||c==='\r')&&!q){if(c==='\r'&&text[i+1]==='\n')i++;row.push(v.trim());if(row.some(x=>x!==''))rows.push(row);row=[];v='';}
+  else v+=c;
+ }
+ if(v!==''||row.length){row.push(v.trim());rows.push(row);}
+ return rows;
+}
+function norm(x){return String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]/g,'')}
+function money(n){return Number(n).toLocaleString('es-CO',{maximumFractionDigits:0})}
+async function run(){
+ const st=document.getElementById('status'),det=document.getElementById('details');
+ st.className='status';st.textContent='Conectando y descargando el CSV…';det.innerHTML='';
+ try{
+  const u=URL+'&prueba='+Date.now();
+  const r=await fetch(u,{cache:'no-store'});
+  if(!r.ok)throw Error('Google respondió HTTP '+r.status);
+  const txt=await r.text();
+  if(!txt||txt.trim().startsWith('<'))throw Error('La respuesta no es un CSV; Google devolvió una página web.');
+  const rows=parseCSV(txt);
+  if(rows.length<2)throw Error('El archivo llegó vacío o no contiene filas.');
+  const headers=rows[0].map(norm),iy=headers.indexOf('ano'),iv=headers.indexOf('smin');
+  if(iy<0||iv<0)throw Error('Se descargó el archivo, pero no se reconocieron las columnas Año y SMin.');
+  const map={};let count=0;
+  for(const row of rows.slice(1)){const y=Number(row[iy]),v=Number(String(row[iv]||'').replace(/\./g,'').replace(',','.'));if(Number.isInteger(y)&&v>0){map[y]=v;count++;}}
+  if(!count)throw Error('Se recibió el CSV, pero no se encontraron salarios válidos.');
+  st.className='status ok';
+  st.innerHTML='<b>CONEXIÓN EXITOSA.</b> El navegador descargó y leyó directamente la hoja de Google Sheets.<br>Registros salariales válidos: <b>'+count+'</b>. Rango de años: <b>'+Math.min(...Object.keys(map).map(Number))+'–'+Math.max(...Object.keys(map).map(Number))+'</b>.';
+  const years=Array.from({length:11},(_,i)=>1990+i);
+  det.innerHTML='<h3>Comprobación de lectura (1990–2000)</h3><table><thead><tr><th>Año</th><th>Salario mínimo</th></tr></thead><tbody>'+years.map(y=>'<tr><td>'+y+'</td><td>'+(map[y]?'$ '+money(map[y]):'Sin dato')+'</td></tr>').join('')+'</tbody></table>';
+  if(map[1996]!==142125){det.innerHTML+='<p><b>Atención:</b> el valor leído para 1996 no coincide con $142.125. Revisar contenido de la hoja.</p>';}
+ }catch(e){
+  st.className='status bad';st.innerHTML='<b>NO SE PUDO LEER DESDE EL NAVEGADOR.</b><br>'+String(e.message||e)+'<br><br>Esto no significa que la hoja no sea pública: puede ser una restricción de lectura entre dominios (CORS).';
+ }
+}
+run();
+</script></body></html>
